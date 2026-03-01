@@ -5,11 +5,17 @@ import { chatSystemPrompt, overallChatSystemPrompt } from '@/lib/systemPrompts'
 export const maxDuration = 60
 
 export async function POST(req: Request) {
-  const { messages, criterionName, strategySheet, uploadedDocs, applicantContext } = await req.json()
+  const url = new URL(req.url)
+  const criterionFromUrl = url.searchParams.get('criterion') || ''
+
+  const { messages, criterionName: criterionFromBody, strategySheet, uploadedDocs, applicantContext, beneficiaryBackground } = await req.json()
+
+  // URL param is authoritative (always serialized correctly); body is fallback
+  const criterionName = criterionFromUrl || criterionFromBody || ''
 
   const systemPrompt = criterionName
-    ? chatSystemPrompt(criterionName, strategySheet || '', uploadedDocs || '', applicantContext || '')
-    : overallChatSystemPrompt(applicantContext || '')
+    ? chatSystemPrompt(criterionName, strategySheet || '', uploadedDocs || '', applicantContext || '', beneficiaryBackground || '')
+    : overallChatSystemPrompt(applicantContext || '', beneficiaryBackground || '')
 
   const modelMessages = await convertToModelMessages(messages as UIMessage[])
 

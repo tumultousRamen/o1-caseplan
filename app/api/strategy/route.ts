@@ -1,16 +1,18 @@
 import { anthropic } from '@ai-sdk/anthropic'
-import { streamText } from 'ai'
+import { streamObject } from 'ai'
 import { strategyPrompt } from '@/lib/systemPrompts'
+import { strategySheetSchema } from '@/lib/strategySheetSchema'
 
 export const maxDuration = 60
 
 export async function POST(req: Request) {
-  const { criterionName, applicantContext } = await req.json()
+  const { criterionName, applicantContext, beneficiaryBackground } = await req.json()
 
-  const result = streamText({
+  const result = streamObject({
     model: anthropic('claude-sonnet-4-5'),
-    prompt: strategyPrompt(criterionName, applicantContext),
-    maxOutputTokens: 1500,
+    schema: strategySheetSchema,
+    prompt: strategyPrompt(criterionName, applicantContext, beneficiaryBackground || ''),
+    maxOutputTokens: 800,
   })
 
   return result.toTextStreamResponse()

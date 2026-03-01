@@ -15,7 +15,7 @@ export default function ApplicationLayout({ children }: { children: React.ReactN
   ]
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="h-screen bg-background flex flex-col">
       <header className="border-b shrink-0">
         <div className="px-6 py-3 flex items-center gap-4">
           <Link href="/" className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors">
@@ -42,7 +42,7 @@ export default function ApplicationLayout({ children }: { children: React.ReactN
         </div>
       </header>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 min-h-0 overflow-hidden">
         {children}
       </div>
     </div>

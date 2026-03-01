@@ -1,12 +1,13 @@
 'use client'
 
 import { useState, useCallback } from 'react'
-import { Application } from '@/types'
+import { Application, UploadedDoc } from '@/types'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
-import { updateApplication } from '@/lib/storage'
-import { Upload, FileText, Loader2 } from 'lucide-react'
+import { getApplication, updateApplication } from '@/lib/storage'
+import { uploadAndProcess } from '@/lib/uploadAndProcess'
+import { enqueueBackgroundUpdate } from '@/lib/documentQueue'
+import { Upload, Loader2 } from 'lucide-react'
 
 interface Props {
   application: Application
@@ -25,55 +26,43 @@ export function BiographicalInfoCard({ application, onUpdate }: Props) {
     if (app) onUpdate(app)
   }
 
-  const handleFiles = useCallback(async (files: FileList) => {
-    setIsUploading(true)
-    try {
-      for (const file of Array.from(files)) {
-        const formData = new FormData()
-        formData.append('file', file)
-        const res = await fetch('/api/upload', { method: 'POST', body: formData })
-        const { doc } = await res.json()
-        if (!doc) continue
+  const handleFiles = useCallback(
+    async (files: FileList) => {
+      setIsUploading(true)
+      try {
+        let accumulatedDocs: UploadedDoc[] = [...(application.documents || [])]
+        let accumulatedFields = { ...fields }
 
-        const text = await file.text().catch(() => '')
-        if (text) {
-          const extractRes = await fetch('/api/extract', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ documentText: text }),
-          })
-          const { data } = await extractRes.json()
-          if (data) {
-            const newFields = {
-              countryOfBirth: data.countryOfBirth || fields.countryOfBirth,
-              currentVisa: data.currentVisa || fields.currentVisa,
-              address: data.address || fields.address,
-            }
-            setFields(newFields)
-            const currentDocs = application.documents || []
-            const app = updateApplication(application.id, {
-              biographical: newFields,
-              documents: [...currentDocs, { ...doc, criterionName: 'Biographical' }],
-            })
-            if (app) onUpdate(app)
-            continue
+        for (const file of Array.from(files)) {
+          const { doc, fields: extracted } = await uploadAndProcess(file, 'Biographical')
+
+          accumulatedFields = {
+            countryOfBirth: extracted.countryOfBirth || accumulatedFields.countryOfBirth,
+            currentVisa: extracted.currentVisa || accumulatedFields.currentVisa,
+            address: extracted.address || accumulatedFields.address,
           }
+          accumulatedDocs = [...accumulatedDocs, doc]
+
+          setFields(accumulatedFields)
+          const updated = updateApplication(application.id, {
+            biographical: accumulatedFields,
+            documents: accumulatedDocs,
+          })
+          if (updated) onUpdate(updated)
+
+          enqueueBackgroundUpdate(application.id, doc.name, doc.summary, doc.text).then(() => {
+            const fresh = getApplication(application.id)
+            if (fresh) onUpdate(fresh)
+          })
         }
-
-        const currentDocs = application.documents || []
-        const app = updateApplication(application.id, {
-          documents: [...currentDocs, { ...doc, criterionName: 'Biographical' }],
-        })
-        if (app) onUpdate(app)
+      } finally {
+        setIsUploading(false)
       }
-    } finally {
-      setIsUploading(false)
-    }
-  }, [application, fields])
-
-  const bioDocs = (application.documents || []).filter(
-    (d) => d.criterionName === 'Biographical'
+    },
+    [application, fields, onUpdate],
   )
+
+  const bioDocs = (application.documents || []).filter((d) => d.criterionName === 'Biographical')
 
   return (
     <Card>
@@ -112,9 +101,16 @@ export function BiographicalInfoCard({ application, onUpdate }: Props) {
           className={`border-2 border-dashed rounded-lg p-4 text-center transition-colors cursor-pointer ${
             isDragging ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40'
           }`}
-          onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+          onDragOver={(e) => {
+            e.preventDefault()
+            setIsDragging(true)
+          }}
           onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => { e.preventDefault(); setIsDragging(false); handleFiles(e.dataTransfer.files) }}
+          onDrop={(e) => {
+            e.preventDefault()
+            setIsDragging(false)
+            handleFiles(e.dataTransfer.files)
+          }}
           onClick={() => document.getElementById('bio-doc-input')?.click()}
         >
           <input
@@ -127,7 +123,7 @@ export function BiographicalInfoCard({ application, onUpdate }: Props) {
           {isUploading ? (
             <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
-              Uploading...
+              Processing...
             </div>
           ) : (
             <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -138,20 +134,9 @@ export function BiographicalInfoCard({ application, onUpdate }: Props) {
         </div>
 
         {bioDocs.length > 0 && (
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-muted-foreground">Uploaded</p>
-            <div className="space-y-1">
-              {bioDocs.map((doc) => (
-                <div key={doc.id} className="flex items-center gap-2 text-sm p-2 bg-muted/50 rounded-md">
-                  <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <span className="truncate">{doc.name}</span>
-                  <Badge variant="outline" className="ml-auto text-xs shrink-0">
-                    {doc.type?.split('/')[1] || 'doc'}
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          </div>
+          <p className="text-xs text-muted-foreground">
+            {bioDocs.length} document{bioDocs.length > 1 ? 's' : ''} uploaded
+          </p>
         )}
       </CardContent>
     </Card>

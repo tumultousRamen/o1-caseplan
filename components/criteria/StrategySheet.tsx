@@ -1,12 +1,12 @@
 'use client'
 
-import { useState, useCallback } from 'react'
-import { CriteriaState, Application } from '@/types'
+import { useState, useEffect } from 'react'
+import { experimental_useObject as useObject } from '@ai-sdk/react'
+import { CriteriaState, Application, StrategySheetData } from '@/types'
 import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { updateCriterion } from '@/lib/storage'
-import { Loader2, RefreshCw } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
+import { strategySheetSchema } from '@/lib/strategySheetSchema'
+import { RefreshCw, AlertTriangle } from 'lucide-react'
 
 interface Props {
   criterion: CriteriaState
@@ -17,61 +17,92 @@ interface Props {
 function buildApplicantContext(app: Application, criterion: CriteriaState): string {
   const bg = app.caseBackground
   const bio = app.biographical
-  const docs = criterion.documents.map((d) => d.name).join(', ')
+  const docs = criterion.documents
+    .map((d) => `- ${d.name}${d.summary ? ': ' + d.summary : ''}`)
+    .join('\n')
   return `Name: ${bg.firstName} ${bg.lastName}
 Position: ${bg.position} at ${bg.company}
 Country of Birth: ${bio.countryOfBirth}
 Current Visa: ${bio.currentVisa}
-Documents uploaded for this criterion: ${docs || 'None yet'}`
+Documents uploaded for this criterion:
+${docs || 'None yet'}`
+}
+
+function serializeForChat(d: StrategySheetData): string {
+  const lines = [
+    `Viability: ${d.viabilityLabel} — ${d.viabilitySummary}`,
+    '',
+    'Evidence to gather:',
+    ...d.evidenceChecklist.map(
+      (e) => `- [${e.priority}] ${e.item}: ${e.whyItMatters} (${e.where})`
+    ),
+    '',
+    `Key watchout: ${d.mainWatchout}`,
+  ]
+  if (d.comparableEvidenceNote) {
+    lines.push('', `Comparable evidence: ${d.comparableEvidenceNote}`)
+  }
+  return lines.join('\n')
+}
+
+const VIABILITY_STYLES: Record<string, string> = {
+  'Strong Fit': 'bg-green-50 text-green-700 border border-green-200',
+  'Buildable': 'bg-yellow-50 text-yellow-700 border border-yellow-200',
+  'Challenging': 'bg-orange-50 text-orange-700 border border-orange-200',
+  'Not Recommended': 'bg-red-50 text-red-700 border border-red-200',
+}
+
+const PRIORITY_STYLES: Record<string, string> = {
+  'Must Have': 'bg-blue-50 text-blue-700',
+  'Strong Add': 'bg-violet-50 text-violet-700',
+  'Nice to Have': 'bg-gray-100 text-gray-600',
 }
 
 export function StrategySheet({ criterion, application, onUpdate }: Props) {
-  const [isGenerating, setIsGenerating] = useState(false)
-  const applicantContext = buildApplicantContext(application, criterion)
+  const [savedData, setSavedData] = useState<StrategySheetData | null>(
+    criterion.strategySheetData ?? null
+  )
 
-  const generateStrategy = useCallback(async () => {
-    setIsGenerating(true)
-    try {
-      const res = await fetch('/api/strategy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          criterionName: criterion.name,
-          applicantContext,
-        }),
+  const { object: streamingData, submit, isLoading } = useObject({
+    api: '/api/strategy',
+    schema: strategySheetSchema,
+    onFinish: ({ object }) => {
+      if (!object) return
+      const completeData = object as StrategySheetData
+      setSavedData(completeData)
+      const serialized = serializeForChat(completeData)
+      const app = updateCriterion(application.id, criterion.name, {
+        strategySheetData: completeData,
+        strategySheet: serialized,
       })
-      if (!res.body) return
+      if (app) onUpdate(app)
+    },
+  })
 
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let fullText = ''
+  const data = isLoading ? null : (streamingData ?? savedData)
 
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n')
-        for (const line of lines) {
-          if (line.startsWith('0:')) {
-            try {
-              const text = JSON.parse(line.slice(2))
-              fullText += text
-              // Update in real-time via storage
-              const app = updateCriterion(application.id, criterion.name, {
-                strategySheet: fullText,
-                status: 'in_progress',
-              })
-              if (app) onUpdate(app)
-            } catch {}
-          }
-        }
-      }
-    } finally {
-      setIsGenerating(false)
+  // Auto-trigger on mount if no saved data
+  useEffect(() => {
+    if (!savedData && !isLoading) {
+      const applicantContext = buildApplicantContext(application, criterion)
+      submit({
+        criterionName: criterion.name,
+        applicantContext,
+        beneficiaryBackground: application.beneficiaryBackground || '',
+      })
     }
-  }, [criterion, application.id, applicantContext, onUpdate])
+    // Only run on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  const sheet = criterion.strategySheet
+  function handleRegenerate() {
+    const applicantContext = buildApplicantContext(application, criterion)
+    submit({
+      criterionName: criterion.name,
+      applicantContext,
+      beneficiaryBackground: application.beneficiaryBackground || '',
+    })
+  }
 
   return (
     <div className="flex flex-col h-full">
@@ -83,50 +114,116 @@ export function StrategySheet({ criterion, application, onUpdate }: Props) {
         <Button
           variant="outline"
           size="sm"
-          onClick={generateStrategy}
-          disabled={isGenerating}
+          onClick={handleRegenerate}
+          disabled={isLoading}
           className="text-xs gap-1 shrink-0"
         >
-          {isGenerating ? (
-            <>
-              <Loader2 className="h-3 w-3 animate-spin" />
-              Analyzing...
-            </>
-          ) : (
-            <>
-              <RefreshCw className="h-3 w-3" />
-              {sheet ? 'Regenerate' : 'Generate Strategy'}
-            </>
-          )}
+          <RefreshCw className={`h-3 w-3 ${isLoading ? 'animate-spin' : ''}`} />
+          {data ? 'Regenerate' : 'Generate Strategy'}
         </Button>
       </div>
 
-      <div className="flex-1 overflow-hidden relative">
-        {isGenerating && (
-          <div className="absolute inset-0 bg-background/70 flex items-center justify-center z-10">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground bg-background border rounded-full px-4 py-2 shadow-sm">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Analyzing your documents...
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {isLoading && !data ? (
+          // Streaming skeleton
+          <div className="p-4 space-y-4 animate-pulse">
+            <div className="h-7 w-32 bg-muted rounded-full" />
+            <div className="h-4 w-3/4 bg-muted rounded" />
+            <div className="space-y-3 pt-2">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="border rounded-lg p-3 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <div className="h-5 w-16 bg-muted rounded-full" />
+                    <div className="h-4 w-40 bg-muted rounded" />
+                  </div>
+                  <div className="h-3 w-full bg-muted rounded" />
+                  <div className="h-3 w-5/6 bg-muted rounded" />
+                </div>
+              ))}
+            </div>
+            <div className="border border-amber-200 rounded-lg p-3 bg-amber-50/50 space-y-2">
+              <div className="h-4 w-24 bg-muted rounded" />
+              <div className="h-3 w-full bg-muted rounded" />
             </div>
           </div>
-        )}
+        ) : data ? (
+          <div className="p-4 space-y-4">
+            {/* Viability badge + summary */}
+            <div className="space-y-2">
+              {data.viabilityLabel && (
+                <span
+                  className={`inline-block text-xs font-semibold px-3 py-1 rounded-full ${VIABILITY_STYLES[data.viabilityLabel] ?? 'bg-gray-100 text-gray-600'}`}
+                >
+                  {data.viabilityLabel}
+                </span>
+              )}
+              {data.viabilitySummary && (
+                <p className="text-sm text-foreground">{data.viabilitySummary}</p>
+              )}
+            </div>
 
-        {!sheet && !isGenerating ? (
-          <div className="flex flex-col items-center justify-center h-full text-center p-8 text-muted-foreground">
-            <p className="text-sm mb-3">
-              Generate a strategy sheet to understand what evidence you need and assess your current standing.
-            </p>
-            <Button onClick={generateStrategy} size="sm">
-              Generate Strategy
-            </Button>
+            {/* Evidence checklist */}
+            {data.evidenceChecklist && data.evidenceChecklist.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                  Evidence to Gather
+                </p>
+                <div className="space-y-2">
+                  {data.evidenceChecklist.map((evidence, i) => {
+                    if (!evidence) return null
+                    return (
+                      <div key={i} className="border rounded-lg p-3 space-y-1">
+                        <div className="flex items-center gap-2">
+                          {evidence.priority && (
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${PRIORITY_STYLES[evidence.priority] ?? 'bg-gray-100 text-gray-600'}`}
+                            >
+                              {evidence.priority}
+                            </span>
+                          )}
+                          {evidence.item && (
+                            <span className="text-sm font-medium">{evidence.item}</span>
+                          )}
+                        </div>
+                        {evidence.whyItMatters && (
+                          <p className="text-xs text-muted-foreground">{evidence.whyItMatters}</p>
+                        )}
+                        {evidence.where && (
+                          <p className="text-xs italic text-muted-foreground">
+                            Get it from: {evidence.where}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Watch out callout */}
+            {data.mainWatchout && (
+              <div className="flex gap-2 border border-amber-200 bg-amber-50 rounded-lg p-3">
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="text-xs font-semibold text-amber-800">Watch out</p>
+                  <p className="text-xs text-amber-900">{data.mainWatchout}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Comparable evidence — collapsible, only if non-null */}
+            {data.comparableEvidenceNote && (
+              <details className="border rounded-lg">
+                <summary className="px-3 py-2 text-xs font-medium cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                  Comparable Evidence Option
+                </summary>
+                <p className="px-3 pb-3 text-xs text-muted-foreground">
+                  {data.comparableEvidenceNote}
+                </p>
+              </details>
+            )}
           </div>
-        ) : (
-          <ScrollArea className="h-full">
-            <div className="p-4 prose prose-sm max-w-none text-foreground prose-headings:text-foreground prose-strong:text-foreground prose-p:text-foreground prose-li:text-foreground">
-              <ReactMarkdown>{sheet}</ReactMarkdown>
-            </div>
-          </ScrollArea>
-        )}
+        ) : null}
       </div>
     </div>
   )

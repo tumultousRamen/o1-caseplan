@@ -9,6 +9,7 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
@@ -17,6 +18,7 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
@@ -25,6 +27,7 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
@@ -33,14 +36,16 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
-    name: 'Original Contribution',
+    name: 'Original Contributions',
     description: 'Original scientific, scholarly, artistic contributions of major significance',
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
@@ -49,6 +54,7 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
@@ -57,6 +63,7 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
   {
@@ -65,6 +72,7 @@ const DEFAULT_CRITERIA: CriteriaState[] = [
     status: 'not_started',
     documents: [],
     strategySheet: '',
+    strategySheetData: null,
     chatHistory: [],
   },
 ]
@@ -98,7 +106,9 @@ export function createApplication(partial: Partial<Application> = {}): Applicati
     createdAt: new Date().toISOString(),
     caseBackground: { firstName: '', lastName: '', position: '', company: '' },
     biographical: { countryOfBirth: '', currentVisa: '', address: '' },
+    beneficiaryBackground: '',
     casePlan: '',
+    casePlanData: null,
     criteria: DEFAULT_CRITERIA.map((c) => ({ ...c, documents: [], chatHistory: [] })),
     documents: [],
     ...partial,

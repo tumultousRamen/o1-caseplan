@@ -1,46 +1,63 @@
 'use client'
 
 import { useState, useCallback } from 'react'
-import { CriteriaState, Application } from '@/types'
+import { CriteriaState, Application, UploadedDoc } from '@/types'
 import { Badge } from '@/components/ui/badge'
-import { updateCriterion } from '@/lib/storage'
+import { getApplication, updateCriterion } from '@/lib/storage'
+import { uploadAndProcess } from '@/lib/uploadAndProcess'
+import { enqueueBackgroundUpdate } from '@/lib/documentQueue'
 import { Upload, FileText, Loader2 } from 'lucide-react'
 
 interface Props {
   criterion: CriteriaState
   application: Application
   onUpdate: (app: Application) => void
-  onDocUploaded?: (fileName: string) => void
+  onDocUploaded?: (docs: UploadedDoc[]) => void
 }
 
 export function DocumentGrid({ criterion, application, onUpdate, onDocUploaded }: Props) {
   const [isDragging, setIsDragging] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
 
-  const handleFiles = useCallback(async (files: FileList) => {
-    setIsUploading(true)
-    try {
-      for (const file of Array.from(files)) {
-        const formData = new FormData()
-        formData.append('file', file)
-        const res = await fetch('/api/upload', { method: 'POST', body: formData })
-        const { doc } = await res.json()
-        if (!doc) continue
+  const handleFiles = useCallback(
+    async (files: FileList) => {
+      setIsUploading(true)
+      try {
+        const fileArray = Array.from(files)
+        // Accumulate docs locally to avoid overwriting previous in multi-upload
+        let currentDocs: UploadedDoc[] = [...criterion.documents]
+        const uploadedDocs: UploadedDoc[] = []
 
-        const newDocs = [...criterion.documents, doc]
-        const app = updateCriterion(application.id, criterion.name, {
-          documents: newDocs,
-          status: criterion.status === 'not_started' ? 'in_progress' : criterion.status,
-        })
-        if (app) {
-          onUpdate(app)
-          onDocUploaded?.(file.name)
+        for (const file of fileArray) {
+          const { doc } = await uploadAndProcess(file, criterion.name)
+          currentDocs = [...currentDocs, doc]
+          uploadedDocs.push(doc)
+
+          const app = updateCriterion(application.id, criterion.name, {
+            documents: currentDocs,
+            status: criterion.status === 'not_started' ? 'in_progress' : criterion.status,
+          })
+          if (app) {
+            onUpdate(app)
+          }
+
+          // Fire background update per doc; refresh state when each completes
+          enqueueBackgroundUpdate(application.id, doc.name, doc.summary, doc.text).then(() => {
+            const fresh = getApplication(application.id)
+            if (fresh) onUpdate(fresh)
+          })
         }
+
+        // Trigger chat once for the entire batch, not per document
+        if (uploadedDocs.length > 0) {
+          onDocUploaded?.(uploadedDocs)
+        }
+      } finally {
+        setIsUploading(false)
       }
-    } finally {
-      setIsUploading(false)
-    }
-  }, [criterion, application.id, onUpdate, onDocUploaded])
+    },
+    [criterion, application.id, onUpdate, onDocUploaded],
+  )
 
   const docs = criterion.documents
 
@@ -58,10 +75,15 @@ export function DocumentGrid({ criterion, application, onUpdate, onDocUploaded }
               href={doc.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-2 p-2 bg-muted/50 hover:bg-muted rounded-lg text-sm border border-border/50 transition-colors"
+              className="flex items-start gap-2 p-2 bg-muted/50 hover:bg-muted rounded-lg text-sm border border-border/50 transition-colors"
             >
-              <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
-              <span className="truncate flex-1 text-xs">{doc.name}</span>
+              <FileText className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0">
+                <p className="truncate text-xs font-medium">{doc.name}</p>
+                {doc.summary && (
+                  <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">{doc.summary}</p>
+                )}
+              </div>
               <Badge variant="outline" className="text-xs shrink-0">
                 {doc.type?.split('/')[1]?.toUpperCase() || 'DOC'}
               </Badge>
@@ -74,10 +96,19 @@ export function DocumentGrid({ criterion, application, onUpdate, onDocUploaded }
         className={`border-2 border-dashed rounded-lg p-3 text-center transition-colors cursor-pointer ${
           isDragging ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40'
         }`}
-        onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setIsDragging(true)
+        }}
         onDragLeave={() => setIsDragging(false)}
-        onDrop={(e) => { e.preventDefault(); setIsDragging(false); handleFiles(e.dataTransfer.files) }}
-        onClick={() => document.getElementById(`doc-input-${criterion.name.replace(/\s/g, '-')}`)?.click()}
+        onDrop={(e) => {
+          e.preventDefault()
+          setIsDragging(false)
+          handleFiles(e.dataTransfer.files)
+        }}
+        onClick={() =>
+          document.getElementById(`doc-input-${criterion.name.replace(/\s/g, '-')}`)?.click()
+        }
       >
         <input
           id={`doc-input-${criterion.name.replace(/\s/g, '-')}`}
@@ -89,7 +120,7 @@ export function DocumentGrid({ criterion, application, onUpdate, onDocUploaded }
         {isUploading ? (
           <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Uploading...
+            Processing...
           </div>
         ) : (
           <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">

@@ -2,35 +2,74 @@
 
 import { useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Upload, FileText, Loader2, X } from 'lucide-react'
-import { createApplication, updateApplication } from '@/lib/storage'
+import { createApplication } from '@/lib/storage'
+import { uploadAndProcess } from '@/lib/uploadAndProcess'
+import { enqueueBackgroundUpdate } from '@/lib/documentQueue'
+import { UploadedDoc } from '@/types'
 
 interface Props {
   open: boolean
   onClose: () => void
 }
 
+const ACCEPTED_TYPES = new Set([
+  'application/pdf',
+  'text/plain',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+])
+
+function isAccepted(f: File) {
+  return (
+    ACCEPTED_TYPES.has(f.type) ||
+    f.name.endsWith('.pdf') ||
+    f.name.endsWith('.txt') ||
+    f.name.endsWith('.doc') ||
+    f.name.endsWith('.docx')
+  )
+}
+
+
+const STEPS: Record<string, string> = {
+  upload: '',
+  extracting: 'Extracting document information…',
+  profiling: 'Building beneficiary profile…',
+}
+
 export function NewApplicationModal({ open, onClose }: Props) {
   const router = useRouter()
-  const [file, setFile] = useState<File | null>(null)
+  const [files, setFiles] = useState<File[]>([])
   const [isDragging, setIsDragging] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
-  const [step, setStep] = useState<'upload' | 'processing'>('upload')
+  const [step, setStep] = useState<keyof typeof STEPS>('upload')
 
-  const handleFile = useCallback((f: File) => {
-    if (f.type === 'application/pdf' || f.type.startsWith('text/') || f.name.endsWith('.pdf') || f.name.endsWith('.txt') || f.name.endsWith('.doc') || f.name.endsWith('.docx')) {
-      setFile(f)
-    }
+  const addFiles = useCallback((incoming: FileList | File[]) => {
+    const accepted = Array.from(incoming).filter(isAccepted)
+    setFiles((prev) => {
+      const existing = new Set(prev.map((f) => f.name))
+      return [...prev, ...accepted.filter((f) => !existing.has(f.name))]
+    })
   }, [])
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragging(false)
-    const f = e.dataTransfer.files[0]
-    if (f) handleFile(f)
-  }, [handleFile])
+  const removeFile = (name: string) => setFiles((prev) => prev.filter((f) => f.name !== name))
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      setIsDragging(false)
+      addFiles(e.dataTransfer.files)
+    },
+    [addFiles],
+  )
 
   const handleSkip = () => {
     const app = createApplication()
@@ -39,39 +78,58 @@ export function NewApplicationModal({ open, onClose }: Props) {
   }
 
   const handleSubmit = async () => {
-    if (!file) return
+    if (!files.length) return
     setIsProcessing(true)
-    setStep('processing')
+    setStep('extracting')
 
     try {
-      const formData = new FormData()
-      formData.append('file', file)
-      const uploadRes = await fetch('/api/upload', { method: 'POST', body: formData })
-      const { doc } = await uploadRes.json()
+      // 1. Upload & extract all files
+      let allDocs: UploadedDoc[] = []
+      let mergedFields = {
+        firstName: '',
+        lastName: '',
+        position: '',
+        company: '',
+        countryOfBirth: '',
+        currentVisa: '',
+        address: '',
+      }
 
-      // Read file text for extraction
-      const text = await file.text().catch(() => '')
-      const extractRes = await fetch('/api/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ documentText: text, documentUrl: doc?.url }),
-      })
-      const { data } = await extractRes.json()
+      for (const file of files) {
+        const { doc, fields } = await uploadAndProcess(file, 'Case Background')
+        allDocs.push(doc)
+        mergedFields = {
+          firstName: fields.firstName || mergedFields.firstName,
+          lastName: fields.lastName || mergedFields.lastName,
+          position: fields.position || mergedFields.position,
+          company: fields.company || mergedFields.company,
+          countryOfBirth: fields.countryOfBirth || mergedFields.countryOfBirth,
+          currentVisa: fields.currentVisa || mergedFields.currentVisa,
+          address: fields.address || mergedFields.address,
+        }
+      }
 
+      // 2. Create application with extracted fields
       const app = createApplication({
         caseBackground: {
-          firstName: data?.firstName || '',
-          lastName: data?.lastName || '',
-          position: data?.position || '',
-          company: data?.company || '',
+          firstName: mergedFields.firstName,
+          lastName: mergedFields.lastName,
+          position: mergedFields.position,
+          company: mergedFields.company,
         },
         biographical: {
-          countryOfBirth: data?.countryOfBirth || '',
-          currentVisa: data?.currentVisa || '',
-          address: data?.address || '',
+          countryOfBirth: mergedFields.countryOfBirth,
+          currentVisa: mergedFields.currentVisa,
+          address: mergedFields.address,
         },
-        documents: doc ? [{ ...doc, criterionName: 'Case Background' }] : [],
+        documents: allDocs,
       })
+
+      // 3. Build beneficiary profile from all documents (serial to respect queue)
+      setStep('profiling')
+      for (const doc of allDocs) {
+        await enqueueBackgroundUpdate(app.id, doc.name, doc.summary, doc.text)
+      }
 
       router.push(`/applications/${app.id}/overview`)
       onClose()
@@ -84,7 +142,7 @@ export function NewApplicationModal({ open, onClose }: Props) {
 
   const handleClose = () => {
     if (!isProcessing) {
-      setFile(null)
+      setFiles([])
       setStep('upload')
       onClose()
     }
@@ -92,69 +150,88 @@ export function NewApplicationModal({ open, onClose }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Start New Application</DialogTitle>
           <DialogDescription>
-            Upload your resume to get started. We'll extract your information automatically.
+            Upload the beneficiary&apos;s resume and any supporting documents. We&apos;ll extract
+            their information and generate an initial case strategy automatically.
           </DialogDescription>
         </DialogHeader>
 
         {step === 'upload' ? (
           <div className="space-y-4">
+            {/* Drop zone */}
             <div
-              className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer ${
+              className={`relative border-2 border-dashed rounded-xl p-6 text-center transition-colors cursor-pointer ${
                 isDragging ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'
               }`}
-              onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+              onDragOver={(e) => {
+                e.preventDefault()
+                setIsDragging(true)
+              }}
               onDragLeave={() => setIsDragging(false)}
               onDrop={handleDrop}
-              onClick={() => document.getElementById('resume-input')?.click()}
+              onClick={() => document.getElementById('modal-file-input')?.click()}
             >
               <input
-                id="resume-input"
+                id="modal-file-input"
                 type="file"
                 className="hidden"
                 accept=".pdf,.txt,.doc,.docx"
-                onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+                multiple
+                onChange={(e) => e.target.files && addFiles(e.target.files)}
               />
-              {file ? (
-                <div className="flex items-center justify-center gap-3">
-                  <FileText className="h-8 w-8 text-primary" />
-                  <div className="text-left">
-                    <p className="font-medium text-sm">{file.name}</p>
-                    <p className="text-xs text-muted-foreground">{(file.size / 1024).toFixed(0)} KB</p>
-                  </div>
-                  <button
-                    className="ml-auto p-1 hover:bg-muted rounded"
-                    onClick={(e) => { e.stopPropagation(); setFile(null) }}
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <Upload className="h-8 w-8 mx-auto text-muted-foreground" />
-                  <p className="text-sm font-medium">Drop your resume here</p>
-                  <p className="text-xs text-muted-foreground">PDF, DOC, or TXT · Click to browse</p>
-                </div>
-              )}
+              <div className="space-y-1.5">
+                <Upload className="h-7 w-7 mx-auto text-muted-foreground" />
+                <p className="text-sm font-medium">Drop documents here</p>
+                <p className="text-xs text-muted-foreground">
+                  Resume, offer letter, equity agreement · PDF, DOC, TXT
+                </p>
+              </div>
             </div>
+
+            {/* File list */}
+            {files.length > 0 && (
+              <div className="space-y-1.5">
+                {files.map((f) => (
+                  <div
+                    key={f.name}
+                    className="flex items-center gap-2 px-3 py-2 bg-muted/50 rounded-lg text-sm"
+                  >
+                    <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+                    <div className="flex-1 min-w-0 overflow-hidden">
+                      <p className="truncate text-xs font-medium">{f.name}</p>
+                      <p className="text-xs text-muted-foreground">{(f.size / 1024).toFixed(0)} KB</p>
+                    </div>
+                    <button
+                      className="p-0.5 hover:bg-muted rounded shrink-0"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        removeFile(f.name)
+                      }}
+                    >
+                      <X className="h-3.5 w-3.5 text-muted-foreground" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="flex gap-2">
               <Button variant="outline" className="flex-1" onClick={handleSkip}>
                 Skip for now
               </Button>
-              <Button className="flex-1" disabled={!file} onClick={handleSubmit}>
+              <Button className="flex-1" disabled={!files.length} onClick={handleSubmit}>
                 Continue
               </Button>
             </div>
           </div>
         ) : (
-          <div className="py-8 text-center space-y-3">
+          <div className="py-10 text-center space-y-3">
             <Loader2 className="h-8 w-8 mx-auto animate-spin text-primary" />
-            <p className="font-medium">Analyzing your resume...</p>
-            <p className="text-sm text-muted-foreground">Extracting your information with AI</p>
+            <p className="font-medium text-sm">{STEPS[step]}</p>
+            <p className="text-xs text-muted-foreground">This may take a moment…</p>
           </div>
         )}
       </DialogContent>

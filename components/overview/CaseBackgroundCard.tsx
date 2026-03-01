@@ -4,9 +4,10 @@ import { useState, useCallback } from 'react'
 import { Application, UploadedDoc } from '@/types'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
-import { updateApplication } from '@/lib/storage'
-import { Upload, FileText, Loader2 } from 'lucide-react'
+import { getApplication, updateApplication } from '@/lib/storage'
+import { uploadAndProcess } from '@/lib/uploadAndProcess'
+import { enqueueBackgroundUpdate } from '@/lib/documentQueue'
+import { Upload, Loader2 } from 'lucide-react'
 
 interface Props {
   application: Application
@@ -25,56 +26,46 @@ export function CaseBackgroundCard({ application, onUpdate }: Props) {
     if (app) onUpdate(app)
   }
 
-  const handleFiles = useCallback(async (files: FileList) => {
-    setIsUploading(true)
-    try {
-      for (const file of Array.from(files)) {
-        const formData = new FormData()
-        formData.append('file', file)
-        const res = await fetch('/api/upload', { method: 'POST', body: formData })
-        const { doc } = await res.json()
-        if (!doc) continue
+  const handleFiles = useCallback(
+    async (files: FileList) => {
+      setIsUploading(true)
+      try {
+        // Accumulate across all files to avoid overwriting previous doc additions
+        let accumulatedDocs: UploadedDoc[] = [...(application.documents || [])]
+        let accumulatedFields = { ...fields }
 
-        // Try extraction
-        const text = await file.text().catch(() => '')
-        if (text) {
-          const extractRes = await fetch('/api/extract', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ documentText: text }),
-          })
-          const { data } = await extractRes.json()
-          if (data) {
-            const newFields = {
-              firstName: data.firstName || fields.firstName,
-              lastName: data.lastName || fields.lastName,
-              position: data.position || fields.position,
-              company: data.company || fields.company,
-            }
-            setFields(newFields)
-            const currentDocs = application.documents || []
-            const app = updateApplication(application.id, {
-              caseBackground: newFields,
-              documents: [...currentDocs, { ...doc, criterionName: 'Case Background' }],
-            })
-            if (app) onUpdate(app)
-            continue
+        for (const file of Array.from(files)) {
+          const { doc, fields: extracted } = await uploadAndProcess(file, 'Case Background')
+
+          accumulatedFields = {
+            firstName: extracted.firstName || accumulatedFields.firstName,
+            lastName: extracted.lastName || accumulatedFields.lastName,
+            position: extracted.position || accumulatedFields.position,
+            company: extracted.company || accumulatedFields.company,
           }
-        }
+          accumulatedDocs = [...accumulatedDocs, doc]
 
-        const currentDocs = application.documents || []
-        const app = updateApplication(application.id, {
-          documents: [...currentDocs, { ...doc, criterionName: 'Case Background' }],
-        })
-        if (app) onUpdate(app)
+          setFields(accumulatedFields)
+          const updated = updateApplication(application.id, {
+            caseBackground: accumulatedFields,
+            documents: accumulatedDocs,
+          })
+          if (updated) onUpdate(updated)
+
+          enqueueBackgroundUpdate(application.id, doc.name, doc.summary, doc.text).then(() => {
+            const fresh = getApplication(application.id)
+            if (fresh) onUpdate(fresh)
+          })
+        }
+      } finally {
+        setIsUploading(false)
       }
-    } finally {
-      setIsUploading(false)
-    }
-  }, [application, fields])
+    },
+    [application, fields, onUpdate],
+  )
 
   const backgroundDocs = (application.documents || []).filter(
-    (d) => d.criterionName === 'Case Background'
+    (d) => d.criterionName === 'Case Background',
   )
 
   return (
@@ -118,14 +109,20 @@ export function CaseBackgroundCard({ application, onUpdate }: Props) {
           </div>
         </div>
 
-        {/* Drop zone */}
         <div
           className={`border-2 border-dashed rounded-lg p-4 text-center transition-colors cursor-pointer ${
             isDragging ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40'
           }`}
-          onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+          onDragOver={(e) => {
+            e.preventDefault()
+            setIsDragging(true)
+          }}
           onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => { e.preventDefault(); setIsDragging(false); handleFiles(e.dataTransfer.files) }}
+          onDrop={(e) => {
+            e.preventDefault()
+            setIsDragging(false)
+            handleFiles(e.dataTransfer.files)
+          }}
           onClick={() => document.getElementById('bg-doc-input')?.click()}
         >
           <input
@@ -138,7 +135,7 @@ export function CaseBackgroundCard({ application, onUpdate }: Props) {
           {isUploading ? (
             <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
-              Uploading...
+              Processing...
             </div>
           ) : (
             <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -148,22 +145,10 @@ export function CaseBackgroundCard({ application, onUpdate }: Props) {
           )}
         </div>
 
-        {/* Document list */}
         {backgroundDocs.length > 0 && (
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-muted-foreground">Uploaded</p>
-            <div className="space-y-1">
-              {backgroundDocs.map((doc) => (
-                <div key={doc.id} className="flex items-center gap-2 text-sm p-2 bg-muted/50 rounded-md">
-                  <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <span className="truncate">{doc.name}</span>
-                  <Badge variant="outline" className="ml-auto text-xs shrink-0">
-                    {doc.type?.split('/')[1] || 'doc'}
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          </div>
+          <p className="text-xs text-muted-foreground">
+            {backgroundDocs.length} document{backgroundDocs.length > 1 ? 's' : ''} uploaded
+          </p>
         )}
       </CardContent>
     </Card>
