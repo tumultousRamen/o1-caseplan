@@ -32,29 +32,6 @@ Papers, open-source projects, patents, standards work (omit section if none)
 ## Visa & Personal
 Current immigration status, nationality, education (brief)`
 
-// ─── extract (legacy, kept for compatibility) ────────────────────────────────
-
-export const extractionPrompt = `You are an immigration document analyst specializing in O-1 visa applications.
-Extract structured information from the uploaded document.
-
-Return ONLY a valid JSON object with these fields (use empty string if not found):
-{
-  "firstName": "",
-  "lastName": "",
-  "position": "",
-  "company": "",
-  "countryOfBirth": "",
-  "currentVisa": "",
-  "address": "",
-  "summary": ""
-}
-
-Rules:
-- Extract the most recent position and employer
-- For visa status, look for visa stamps, I-94, or explicit mentions (H-1B, F-1, L-1, etc.)
-- summary: 1-2 sentence description of the person's professional background
-- Return ONLY the JSON, no markdown, no explanation`
-
 // ─── case-plan (Layer 1) ───────────────────────────────────────────────────────
 // PURPOSE: Recommend which criteria fit this profile. DOES NOT evaluate documents.
 
